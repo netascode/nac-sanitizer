@@ -53,11 +53,27 @@ class ProfileRegistry:
         rules: list[RedactionRule] = []
 
         for pack_name, pack_def in profile.get("packs", {}).items():
-            for path in pack_def.get("paths", []):
+            for entry in pack_def.get("paths", []):
+                # A path is a plain string, or a mapping that sets its own
+                # strategy and/or a list of values to leave alone.
+                if isinstance(entry, dict):
+                    path = entry["path"]
+                    strategy = entry.get("strategy", pack_def["strategy"])
+                    preserve = entry.get("preserve", pack_def.get("preserve", []))
+                    preserve_when = entry.get(
+                        "preserve_when", pack_def.get("preserve_when")
+                    )
+                else:
+                    path = entry
+                    strategy = pack_def["strategy"]
+                    preserve = pack_def.get("preserve", [])
+                    preserve_when = pack_def.get("preserve_when")
                 rules.append(
                     RedactionRule(
                         path=path,
-                        strategy=pack_def["strategy"],
+                        strategy=strategy,
+                        preserve=list(preserve),
+                        preserve_when=preserve_when,
                         tier=pack_def.get("tier", "default"),
                         category=pack_name.upper(),
                     )

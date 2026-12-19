@@ -336,7 +336,13 @@ class Sanitizer:
             for key in node:
                 value = node[key]
                 if key in rules and isinstance(value, (str, int, float)):
-                    if value != "" and value is not None and not is_ip_like(str(value)):
+                    if (
+                        value != ""
+                        and value is not None
+                        and not is_ip_like(str(value))
+                        and str(value) not in rules[key].preserve
+                        and not self._held_by_sibling(rules[key], node)
+                    ):
                         rule = rules[key]
                         try:
                             sanitized = self._strategies.apply(
@@ -357,7 +363,12 @@ class Sanitizer:
                 elif key in rules and isinstance(value, list):
                     rule = rules[key]
                     for i, elem in enumerate(value):
-                        if isinstance(elem, (str, int, float)) and elem != "":
+                        if (
+                            isinstance(elem, (str, int, float))
+                            and elem != ""
+                            and str(elem) not in rule.preserve
+                            and not self._held_by_sibling(rule, node)
+                        ):
                             try:
                                 sanitized = self._strategies.apply(
                                     rule.strategy, elem, rule.category
@@ -384,6 +395,16 @@ class Sanitizer:
                 if isinstance(item, (dict, list)):
                     self._walk_and_redact(item, rules, applied)
 
+    @staticmethod
+    def _held_by_sibling(rule: RedactionRule, parent: object) -> bool:
+        """True when the rule leaves this value alone because of a sibling field."""
+        cond = rule.preserve_when
+        return (
+            cond is not None
+            and isinstance(parent, dict)
+            and parent.get(cond.field) in cond.values
+        )
+
     def _apply_jsonpath_rule(self, data: object, rule: RedactionRule) -> None:
         """Apply a single complex JSONPath rule using the resolver."""
         matches = self._resolver.find_matches(rule.path, data)
@@ -396,6 +417,11 @@ class Sanitizer:
             if original == "" or original is None:
                 continue
             if is_ip_like(str(original)):
+                continue
+            if str(original) in rule.preserve:
+                continue
+            parent = match.context.value if match.context is not None else None
+            if self._held_by_sibling(rule, parent):
                 continue
             try:
                 sanitized = self._strategies.apply(

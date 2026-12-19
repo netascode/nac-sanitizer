@@ -111,7 +111,7 @@ version: "1.0"
 packs:
   pack_name:
     tier: default  # or optional
-    strategy: token  # or hierarchy_token, hostname_map, constant, hash, preserve_format
+    strategy: token  # or safe_token, hierarchy_token, hostname_map, constant, hash, preserve_format
     paths:
       - "$..field_name"
       - "$..nested.field"

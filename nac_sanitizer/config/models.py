@@ -14,6 +14,13 @@ from nac_sanitizer.constants import (
 )
 
 
+class SiblingCondition(BaseModel):
+    """Leave a value alone when a sibling field holds one of the given values."""
+
+    field: str
+    values: list[str]
+
+
 class RedactionRule(BaseModel):
     """A single redaction rule mapping a JSONPath to a strategy."""
 
@@ -21,6 +28,14 @@ class RedactionRule(BaseModel):
     strategy: str
     tier: str = "default"
     category: str | None = None
+    # Exact values this rule leaves alone, such as a product's built-in object
+    # names, which carry no customer data and which the target data model
+    # refers to by name without defining them.
+    preserve: list[str] = []
+    # Leave the value alone when a sibling field (such as ``name``) is one of
+    # these values. Used for the description of a built-in object, which the
+    # downstream tooling recognizes it by.
+    preserve_when: SiblingCondition | None = None
 
 
 class PackConfig(BaseModel):

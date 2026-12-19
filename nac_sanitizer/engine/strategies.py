@@ -14,19 +14,44 @@ class RedactionStrategy(Protocol):
 
 
 class TokenStrategy:
-    """Replace values with category-prefixed sequential tokens."""
+    """Replace values with category-prefixed sequential tokens.
 
-    def __init__(self) -> None:
+    The separator between the category and the number is ``-`` by default.
+    Some target fields reject a hyphen, so a second instance with another
+    separator can share the counters and the value cache of the first
+    (see :meth:`with_separator`): the same original value always maps to the
+    same token, whichever instance sees it first.
+
+    Issuing is idempotent: a value that is itself a token this strategy handed
+    out is returned unchanged. Two packs can list the same path, and the second
+    rule would otherwise tokenize the first rule's output, leaving a reference
+    with a token that matches no definition.
+    """
+
+    def __init__(self, separator: str = "-") -> None:
+        self._separator = separator
         self._counters: dict[str, int] = {}
         self._seen: dict[str, str] = {}
+        self._issued: set[str] = set()
+
+    def with_separator(self, separator: str) -> "TokenStrategy":
+        """Return a strategy that shares this one's state but joins with *separator*."""
+        other = TokenStrategy(separator)
+        other._counters = self._counters
+        other._seen = self._seen
+        other._issued = self._issued
+        return other
 
     def redact(self, value: str, category: str | None = None) -> str:
         if value in self._seen:
             return self._seen[value]
+        if value in self._issued:
+            return value
         prefix = category or "REDACTED"
         self._counters[prefix] = self._counters.get(prefix, 0) + 1
-        token = f"{prefix}-{self._counters[prefix]:03d}"
+        token = f"{prefix}{self._separator}{self._counters[prefix]:03d}"
         self._seen[value] = token
+        self._issued.add(token)
         return token
 
 
@@ -164,6 +189,9 @@ class StrategyRegistry:
     def _register_defaults(self) -> None:
         token = TokenStrategy()
         self._strategies["token"] = token
+        # Same counters and cache as "token", but "_" instead of "-" for target
+        # fields that do not accept a hyphen.
+        self._strategies["safe_token"] = token.with_separator("_")
         self._strategies["hierarchy_token"] = HierarchyTokenStrategy(token)
         self._strategies["hostname_map"] = HostnameMapStrategy()
         self._strategies["constant"] = ConstantStrategy()

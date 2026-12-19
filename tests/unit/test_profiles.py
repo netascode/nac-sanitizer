@@ -290,6 +290,7 @@ class TestISEProfileRegistry:
     def test_ise_rules_have_valid_strategies(self) -> None:
         valid_strategies = {
             "token",
+            "safe_token",
             "hierarchy_token",
             "ip_map",
             "hostname_map",
@@ -327,11 +328,17 @@ class TestISEProfileRegistry:
         assert len(tacacs_rules) > 0
         assert all(r.tier == "optional" for r in tacacs_rules)
 
-    def test_ise_tacacs_profiles_pack_is_token_strategy(self) -> None:
+    def test_ise_tacacs_profiles_pack_strategies(self) -> None:
         rules = ProfileRegistry.load_rules("ise")
         tacacs_rules = [r for r in rules if r.category == "TACACS_PROFILES"]
         assert len(tacacs_rules) > 0
-        assert all(r.strategy == "token" for r in tacacs_rules)
+        # ISE rejects a hyphen in a TACACS profile name, so the name uses
+        # safe_token; every other path in the pack keeps token.
+        for r in tacacs_rules:
+            expected = (
+                "safe_token" if r.path == "$.tacacs_profile[*].data.name" else "token"
+            )
+            assert r.strategy == expected, r.path
 
     def test_ise_tacacs_profiles_pack_paths(self) -> None:
         rules = ProfileRegistry.load_rules("ise")
@@ -369,11 +376,11 @@ class TestISEProfileRegistry:
         assert len(src_rules) > 0
         assert all(r.tier == "optional" for r in src_rules)
 
-    def test_ise_license_tier_names_pack_is_optional_tier(self) -> None:
+    def test_ise_has_no_license_rules(self) -> None:
+        """License names are five fixed product names: nothing to hide."""
         rules = ProfileRegistry.load_rules("ise")
-        lic_rules = [r for r in rules if r.category == "LICENSE_TIER_NAMES"]
-        assert len(lic_rules) > 0
-        assert all(r.tier == "optional" for r in lic_rules)
+        assert not [r for r in rules if "license" in r.path.lower()]
+        assert not [r for r in rules if r.category == "LICENSE_TIER_NAMES"]
 
     def test_ise_security_groups_pack_is_optional_tier(self) -> None:
         rules = ProfileRegistry.load_rules("ise")
@@ -480,7 +487,10 @@ class TestISEProfileRegistry:
         authz_rules = [r for r in rules if r.category == "DEVICE_ADMIN_AUTHZ_REFS"]
         assert len(authz_rules) > 0
         assert all(r.tier == "optional" for r in authz_rules)
-        assert all(r.strategy == "token" for r in authz_rules)
+        # The TACACS profile reference must tokenize like the profile name.
+        for r in authz_rules:
+            expected = "safe_token" if r.path.endswith(".data.profile") else "token"
+            assert r.strategy == expected, r.path
 
     def test_ise_network_access_policy_names_pack_is_optional_tier(self) -> None:
         rules = ProfileRegistry.load_rules("ise")
@@ -503,7 +513,11 @@ class TestISEProfileRegistry:
         authz_rules = [r for r in rules if r.category == "NETWORK_ACCESS_AUTHZ_REFS"]
         assert len(authz_rules) > 0
         assert all(r.tier == "optional" for r in authz_rules)
-        assert all(r.strategy == "token" for r in authz_rules)
+        # identitySourceName can name an identity source sequence, which ISE
+        # does not allow a hyphen in, so it tokenizes like the sequence name.
+        for r in authz_rules:
+            expected = "safe_token" if r.path == "$..identitySourceName" else "token"
+            assert r.strategy == expected, r.path
 
     def test_ise_network_access_api_links_pack_is_optional_tier(self) -> None:
         rules = ProfileRegistry.load_rules("ise")
@@ -2415,11 +2429,11 @@ class TestProfileIntegration:
 
         sanitized = json.loads((output_dir / "ise.json").read_text())
         # Policy names should be redacted
-        assert sanitized["allowed_protocols"][0]["data"]["name"] == "POLICY_NAMES-001"
-        assert sanitized["allowed_protocols"][1]["data"]["name"] == "POLICY_NAMES-002"
+        assert sanitized["allowed_protocols"][0]["data"]["name"] == "POLICY_NAMES_001"
+        assert sanitized["allowed_protocols"][1]["data"]["name"] == "POLICY_NAMES_002"
         assert (
             sanitized["allowed_protocols_tacacs"][0]["data"]["name"]
-            == "POLICY_NAMES-003"
+            == "POLICY_NAMES_003"
         )
         # But other fields should be preserved
         assert (
@@ -2714,8 +2728,12 @@ class TestProfileIntegration:
         assert sanitized["license_tier_state"][0]["data"][1]["name"] == "ADVANTAGE"
         assert sanitized["license_tier_state"][0]["data"][2]["name"] == "PREMIER"
 
-    def test_ise_license_tier_names_redacts_when_enabled(self, tmp_path) -> None:
-        """ISE license_tier_names pack redacts names when explicitly enabled."""
+    def test_ise_license_names_kept_even_when_old_pack_enabled(self, tmp_path) -> None:
+        """License names are fixed product names; the profile no longer tokenizes them.
+
+        A tokenized name is not one of the five values ISE accepts, so the old
+        license_tier_names pack was removed. Enabling it by name is a no-op.
+        """
         data = {
             "license_tier_state": [
                 {
@@ -2760,20 +2778,11 @@ class TestProfileIntegration:
         sanitizer.run(input_file, output_dir)
 
         sanitized = json.loads((output_dir / "ise.json").read_text())
-        # All tier names should be redacted
-        assert (
-            sanitized["license_tier_state"][0]["data"][0]["name"]
-            == "LICENSE_TIER_NAMES-001"
-        )
-        assert (
-            sanitized["license_tier_state"][0]["data"][1]["name"]
-            == "LICENSE_TIER_NAMES-002"
-        )
-        assert (
-            sanitized["license_tier_state"][0]["data"][2]["name"]
-            == "LICENSE_TIER_NAMES-003"
-        )
-        # But other fields should be preserved
+        # Tier names are unchanged
+        assert sanitized["license_tier_state"][0]["data"][0]["name"] == "ESSENTIAL"
+        assert sanitized["license_tier_state"][0]["data"][1]["name"] == "ADVANTAGE"
+        assert sanitized["license_tier_state"][0]["data"][2]["name"] == "PREMIER"
+        # And so are the other fields
         assert sanitized["license_tier_state"][0]["data"][0]["status"] == "ENABLED"
         assert (
             sanitized["license_tier_state"][0]["data"][0]["compliance"] == "COMPLIANT"
@@ -3527,15 +3536,23 @@ class TestProfileIntegration:
         seq_1 = sanitized["identity_source_sequence"][1]["data"]
 
         # Sensitive fields should be redacted
-        assert seq_0["name"] == "IDENTITY_SOURCE_SEQUENCES-001"
-        assert seq_1["name"] == "IDENTITY_SOURCE_SEQUENCES-002"
-        assert seq_0["description"] == "IDENTITY_SOURCE_SEQUENCES-003"
-        assert seq_1["description"] == "IDENTITY_SOURCE_SEQUENCES-004"
-        assert seq_0["idSeqItem"][0]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-005"
-        assert seq_0["idSeqItem"][1]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-006"
-        assert seq_0["idSeqItem"][2]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-007"
-        assert seq_1["idSeqItem"][0]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-005"
-        assert seq_1["idSeqItem"][1]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-008"
+        # A built-in sequence keeps its name and description, which is how the
+        # downstream converter recognizes and skips it. The second sequence's
+        # name is not ISE's (it uses hyphens), so it is tokenized.
+        assert seq_0["name"] == "All_User_ID_Stores"
+        assert (
+            seq_0["description"]
+            == "A built-in Identity Sequence to include all User Identity Stores"
+        )
+        assert seq_1["name"] == "IDENTITY_SOURCE_SEQUENCES_001"
+        assert seq_1["description"] == "IDENTITY_SOURCE_SEQUENCES-002"
+        # ISE's built-in identity stores are not objects in the export, so they
+        # keep their names; customer-specific stores are tokenized.
+        assert seq_0["idSeqItem"][0]["idstore"] == "Internal Users"
+        assert seq_0["idSeqItem"][1]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-003"
+        assert seq_0["idSeqItem"][2]["idstore"] == "IDENTITY_SOURCE_SEQUENCES-004"
+        assert seq_1["idSeqItem"][0]["idstore"] == "Internal Users"
+        assert seq_1["idSeqItem"][1]["idstore"] == "All_AD_Join_Points"
 
         # Non-sensitive fields should be preserved
         assert seq_0["id"] == "93246270-8c01-11e6-996c-525400b48521"
@@ -4034,12 +4051,15 @@ class TestProfileIntegration:
         # (name is targeted by the pack; mac is not)
         assert endpoint_0["name"] == "00:00:00:00:00:01"
         assert endpoint_1["name"] == "00:00:00:00:00:02"
-        assert group_0["name"] == "00000000"
-        assert group_1["name"] == "0000-00000004xx"
+        # Group names are tokens, not format-preserved: ISE accepts only letters,
+        # digits, "-" and "_" in them, and a preserved space or dot would fail.
+        # ("Profiled" is one of ISE's own groups and keeps its name.)
+        assert group_0["name"] == "Profiled"
+        assert group_1["name"] == "ENDPOINT_IDENTITIES-001"
         assert (
-            group_0["description"] == "00000000 0005xxxx Xxxxx xxx xxxxxxxx xxxxxxxxx"
+            group_0["description"] == "00000000 0003xxxx Xxxxx xxx xxxxxxxx xxxxxxxxx"
         )
-        assert group_1["description"] == "000000000 006xxxxxxx xxxxxxx XXXX xxxxxx"
+        assert group_1["description"] == "000000000 004xxxxxxx xxxxxxx XXXX xxxxxx"
 
         # preserve_format strategy: MAC-formatted names keep their delimiter pattern
         assert re.fullmatch(
@@ -4483,7 +4503,7 @@ class TestProfileIntegration:
         authz_rule = authz_data["rule"]
 
         # Sensitive authorization references redacted to deterministic tokens
-        assert authz_data["profile"] == "DEVICE_ADMIN_AUTHZ_REFS-001"
+        assert authz_data["profile"] == "DEVICE_ADMIN_AUTHZ_REFS_001"
         assert authz_data["commands"][0] == "DEVICE_ADMIN_AUTHZ_REFS-002"
 
         # Non-sensitive fields preserved
@@ -4661,11 +4681,12 @@ class TestProfileIntegration:
         assert policy_set["name"] == "NETWORK_ACCESS_POLICY_NAMES-001"
 
         condition = sanitized["network_access_condition"][0]["data"]
-        assert condition["name"] == "NETWORK_ACCESS_POLICY_NAMES-002"
+        # Wired_802.1X is one of ISE's library conditions and keeps its name.
+        assert condition["name"] == "Wired_802.1X"
 
         dictionary = sanitized["network_access_dictionary"][0]["data"]
-        assert dictionary["name"] == "NETWORK_ACCESS_POLICY_NAMES-003"
-        assert dictionary["description"] == "NETWORK_ACCESS_POLICY_NAMES-004"
+        assert dictionary["name"] == "NETWORK_ACCESS_POLICY_NAMES-002"
+        assert dictionary["description"] == "NETWORK_ACCESS_POLICY_NAMES-003"
 
         # Fields outside the network_access_policy_names pack are untouched,
         # e.g. the nested policy-set condition's own "name" field (that
@@ -4716,18 +4737,18 @@ class TestProfileIntegration:
         authn_rule = children["network_access_authentication_rule"][0]["data"]
         cond_children = authn_rule["rule"]["condition"]["children"]
         assert (
-            cond_children[0]["attributeValue"] == "NETWORK_ACCESS_CONDITION_VALUES-005"
+            cond_children[0]["attributeValue"] == "NETWORK_ACCESS_CONDITION_VALUES-004"
         )
         assert (
-            cond_children[0]["attributeName"] == "NETWORK_ACCESS_CONDITION_VALUES-007"
+            cond_children[0]["attributeName"] == "NETWORK_ACCESS_CONDITION_VALUES-006"
         )
         assert (
-            cond_children[0]["dictionaryName"] == "NETWORK_ACCESS_CONDITION_VALUES-009"
+            cond_children[0]["dictionaryName"] == "NETWORK_ACCESS_CONDITION_VALUES-008"
         )
         assert cond_children[0]["conditionType"] == "ConditionAttributes"
         assert cond_children[0]["operator"] == "contains"
         assert (
-            cond_children[1]["attributeValue"] == "NETWORK_ACCESS_CONDITION_VALUES-006"
+            cond_children[1]["attributeValue"] == "NETWORK_ACCESS_CONDITION_VALUES-005"
         )
         assert cond_children[1]["operator"] == "equals"
 
@@ -4895,16 +4916,17 @@ class TestProfileIntegration:
         children = sanitized["network_access_policy_set"][0]["children"]
         authz_data = children["network_access_authorization_rule"][0]["data"]
         rule = authz_data["rule"]
+        # PermitAccess is one of ISE's own profiles and keeps its name.
         assert authz_data["profile"] == [
+            "PermitAccess",
             "NETWORK_ACCESS_AUTHZ_REFS-002",
-            "NETWORK_ACCESS_AUTHZ_REFS-003",
         ]
-        assert authz_data["securityGroup"] == "NETWORK_ACCESS_AUTHZ_REFS-004"
+        assert authz_data["securityGroup"] == "NETWORK_ACCESS_AUTHZ_REFS-003"
         assert rule["id"] == "auth-rule-001"
         assert rule["hitCounts"] == 500000
 
         authn_data = children["network_access_authentication_rule"][0]["data"]
-        assert authn_data["identitySourceName"] == "NETWORK_ACCESS_AUTHZ_REFS-001"
+        assert authn_data["identitySourceName"] == "NETWORK_ACCESS_AUTHZ_REFS_001"
         assert authn_data["ifAuthFail"] == "CONTINUE"
         assert authn_data["ifUserNotFound"] == "CONTINUE"
         assert authn_data["ifProcessFail"] == "CONTINUE"

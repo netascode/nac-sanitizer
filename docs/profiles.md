@@ -85,32 +85,73 @@ IP addresses are handled separately from profiles by a global [tree-walking scan
 
 ### Default Tier (always applied)
 
-- **credentials** — RADIUS shared secrets (`radiusSharedSecret`, `sharedSecret`, `previousSharedSecret`), passwords (`password`, `enablePassword`)
+- **credentials** — RADIUS shared secrets (`radiusSharedSecret`, `sharedSecret`, `previousSharedSecret`), passwords (`password`, `enablePassword`), SNMPv3 keys (`authPassword`, `privacyPassword`) and the TrustSec device password (`sgaDevicePassword`)
 - **snmp_communities** — SNMP read/write community strings (`roCommunity`, `rwCommunity`)
-- **device_trustsec_credentials** — TrustSec device deployment credentials (`enableModePassword`, `execModePassword`, `execModeUsername` inside `deviceConfigurationDeployment`)
+- **device_trustsec_credentials** — TrustSec device deployment credentials (`enableModePassword`, `execModePassword`, `execModeUsername` inside `deviceConfigurationDeployment`) and the TrustSec device ID (`sgaDeviceId`)
 - **personal_info** — AD advanced settings first/last name attributes (`advancedSettings.firstName`, `advancedSettings.lastName`)
 - **user_personal_info** — Internal ISE user PII (`internal_user[*].data.name`, `.firstName`, `.lastName`, `.email`)
 - **endpoint_custom_pii** — User email in endpoint custom attributes (`customAttributes.customAttributes.UserEmail`)
+
+### Name restrictions
+
+Some ISE name fields reject a hyphen, so the usual `PREFIX-001` token would fail validation when the sanitized export is used as input. The `safe_token` strategy produces `PREFIX_001` instead. It shares counters and its value cache with `token`, so a value maps to the same token whichever of the two sees it. The `ise` profile uses it for TACACS profile names, device admin allowed protocol names, identity source sequence names, and the fields that refer to them (authorization rule `profile` and `identitySourceName`).
+
+License names (`ESSENTIAL`, `ADVANTAGE`, `PREMIER`, `DEVICEADMIN`, `VM`) are fixed product names with no customer data, so the profile does not sanitize them.
+
+A pack path can set its own strategy, and a list of values to leave alone:
+
+```yaml
+paths:
+  - "$.a.b"
+  - path: "$.c.d"
+    strategy: safe_token
+    preserve:
+      - Built-in Name
+```
+
+`preserve` is for names that ISE itself defines. The data model refers to them by name without defining them, so a token would point at nothing. The `ise` profile uses it for:
+
+- the identity sources ISE ships with (`Internal Users`, `Guest Users`, `Internal Endpoints`, `All_AD_Join_Points`, `All_User_ID_Stores`, the four portal and certificate request sequences, `Preloaded_Certificate_Profile` and `DenyAccess`) in identity source sequences and in rule `identitySourceName` fields
+- the four built-in downloadable ACLs (`PERMIT_ALL_IPV4_TRAFFIC` and the like)
+- `Preloaded_Certificate_Profile`
+- the default allowed protocols (`Default Network Access`, `Default Device Admin`)
+
+A pack can also set `preserve` once for all of its paths.
+
+For ISE's own objects (TACACS profiles such as `Deny All Shell Profile`, the built-in identity source sequences, authorization profiles such as `PermitAccess`, security groups such as `Employees`, and the default endpoint identity groups) the profile keeps the name, and `preserve_when` keeps the description too when the object's `name` is one of those built-ins:
+
+```yaml
+- path: "$.tacacs_profile[*].data.description"
+  preserve_when:
+    field: name
+    values: [Deny All Shell Profile]
+```
+
+Tools that read the sanitized export recognize these objects by their name or description and skip them as defaults. The condition is on the name, so a customer object that copies a built-in's description is still sanitized.
+
+The same applies to ISE's library conditions (such as `Wired_MAB`), in their definitions and in the rules that refer to them, to the four built-in SGACLs (`Permit IP`, `Deny IP` and their log variants), and to the default network device. The default network device is recognized by its description, because its name could not be confirmed on a node.
+
+Token issuing is idempotent: a value that is already a token is never tokenized again. Two packs that list the same path would otherwise tokenize each other's output, and a reference would get a token that matches no definition.
 
 ### Optional Tier (enable with `packs.enable`)
 
 **Policy and Access Control:**
 
-- **policy_names** — Allowed protocol configuration names (`allowed_protocols[*].data.name`, `allowed_protocols_tacacs[*].data.name`)
-- **downloadable_acl_names** — Downloadable ACL names (`downloadable_acl[*].data.name`)
+- **policy_names** — Allowed protocol configuration names (`allowed_protocols[*].data.name`, `allowed_protocols_tacacs[*].data.name`, and the `serviceName` that device admin and network access policy sets use to refer to them; uses `safe_token`)
+- **downloadable_acl_names** — Downloadable ACL names (`downloadable_acl[*].data.name`) and the `daclName` / `ipv6DaclName` fields that authorization profiles use to refer to them
 - **authorization_profiles** — Authorization profile names, descriptions, VLAN assignments, and advanced attribute values
 - **device_admin_policy_names** — Device admin policy set names, condition names, and nested rule names (`$..rule.name`)
 - **device_admin_condition_values** — Device admin condition matching criteria (`condition.attributeValue`, `.attributeName`, `.dictionaryName`, including nested `children`)
-- **device_admin_authz_refs** — Device admin authorization rule profile and command set references
+- **device_admin_authz_refs** — Device admin authorization rule, exception rule and global exception rule profile (uses `safe_token`, like the TACACS profile name) and command set references
 - **network_access_policy_names** — Network access policy set names, condition names, and dictionary names/descriptions
 - **network_access_condition_values** — Network access condition matching criteria (same structure as device admin)
-- **network_access_authz_refs** — Network access authorization profile references, security group assignments, and identity source names
+- **network_access_authz_refs** — Network access authorization and exception rule profile references, security group assignments, and identity source names (`identitySourceName` uses `safe_token`, like the sequence name)
 - **network_access_api_links** — API URLs with embedded object names (`network_access_dictionary[*].data.link.href`)
 
 **Identity and Directory:**
 
-- **identity_sources** — Certificate authentication profile names and external identity store references (`externalIdentityStoreName`)
-- **identity_source_sequences** — Identity source sequence names, descriptions, and referenced identity stores (`idSeqItem[*].idstore`)
+- **identity_sources** — Certificate authentication profile names, the `certificateAuthenticationProfile` reference on identity source sequences, and external identity store references (`externalIdentityStoreName`)
+- **identity_source_sequences** — Identity source sequence names (uses `safe_token`), descriptions, and referenced identity stores (`idSeqItem[*].idstore`)
 - **active_directory_groups** — AD join point names and imported AD group names (`adgroups.groups[*].name`)
 - **user_identity_groups** — User identity group names/descriptions and internal user descriptions
 
@@ -127,16 +168,15 @@ IP addresses are handled separately from profiles by a global [tree-walking scan
 
 **Endpoints:**
 
-- **endpoint_identities** — Endpoint names and identity group names/descriptions (uses `preserve_format` strategy to maintain MAC address structure)
+- **endpoint_identities** — Endpoint names and identity group descriptions (uses `preserve_format` strategy to maintain MAC address structure). Endpoint identity group names use `token`, because ISE accepts only letters, digits, `-` and `_` in them
 
 **TACACS Administration:**
 
-- **tacacs_profiles** — TACACS+ shell profile names/descriptions, session attribute names/values, and command set names/descriptions
+- **tacacs_profiles** — TACACS+ shell profile names (uses `safe_token`), descriptions, session attribute names/values, and command set names/descriptions
 
 **Other:**
 
-- **license_tier_names** — ISE license tier state names
-- **usernames** — Username fields (`userName`)
+- **usernames** — Username fields (`userName`) and the SNMPv3 username on network devices
 - **mac_addresses** — MAC address fields (`mac`, uses `preserve_format`)
 - **domains** — Domain fields (`domain`)
 

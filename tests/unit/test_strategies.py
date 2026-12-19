@@ -28,6 +28,19 @@ class TestTokenStrategy:
         result = s.redact("value")
         assert result == "REDACTED-001"
 
+    def test_a_token_it_issued_is_not_tokenized_again(self) -> None:
+        s = TokenStrategy()
+        token = s.redact("secret123", "FIRST")
+        assert s.redact(token, "SECOND") == token
+
+    def test_idempotence_holds_across_separators(self) -> None:
+        s = TokenStrategy()
+        safe = s.with_separator("_")
+        hyphen = s.redact("alpha", "NAME")
+        underscore = safe.redact("beta", "NAME")
+        assert safe.redact(hyphen, "OTHER") == hyphen
+        assert s.redact(underscore, "OTHER") == underscore
+
     def test_consistency(self) -> None:
         s = TokenStrategy()
         first = s.redact("secret123", "CRED")

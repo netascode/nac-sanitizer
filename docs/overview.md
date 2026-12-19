@@ -54,6 +54,7 @@ When a sensitive value is identified (by either mechanism), it is transformed us
 | Strategy          | What it does                                                            | Used for                                          |
 | ----------------- | ----------------------------------------------------------------------- | ------------------------------------------------- |
 | `token`           | Replaces with a sequential identifier like `CREDENTIAL-001`             | Passwords, secrets, SNMP strings                  |
+| `safe_token`      | Like `token`, but joins with `_` (`NAME_001`) for fields that reject `-` | ISE TACACS profile and identity source sequence names |
 | `hierarchy_token` | Like `token`, but per `#`-separated segment, keeping the `#` hierarchy  | ISE network device group paths                    |
 | `hostname_map`    | Replaces with `DEVICE-001`, `DEVICE-002`, etc.                          | Device hostnames                                  |
 | `preserve_format` | Replaces characters while keeping delimiters and length                 | MAC addresses                                     |
